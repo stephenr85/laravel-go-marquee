@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.Title}}{{if .AppName}} · {{.AppName}}{{end}}</title>
+<style>
+html,body{margin:0;height:100%}
+body{background:#0b0d12;color:#e8eaed;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;align-items:center;justify-content:center;padding:1.5rem;box-sizing:border-box;line-height:1.5}
+main{max-width:32rem;text-align:center}
+.app{font-size:.875rem;letter-spacing:.08em;text-transform:uppercase;color:#9aa0a6;margin:0 0 1rem}
+h1{font-size:2rem;line-height:1.2;margin:0 0 .75rem;font-weight:600}
+p{margin:0;color:#bdc1c6}
+</style>
+</head>
+<body>
+<main data-marquee-gate="{{.Mode}}">
+{{if .AppName}}<p class="app">{{.AppName}}</p>{{end}}
+<h1>{{.Heading}}</h1>
+<p>{{.Description}}</p>
+</main>
+</body>
+</html>
