@@ -40,6 +40,13 @@ func newApp(t *testing.T, env map[string]string, configure ...func(*marquee.Conf
 // newAppWith is newApp with a change to the application's options.
 func newAppWith(t *testing.T, env map[string]string, change func(*laravel.Options), configure ...func(*marquee.Config)) *laraveltest.Client {
 	t.Helper()
+	options, vars := appOptions(env, change, configure...)
+
+	return laraveltest.New(t, options, laraveltest.Env(vars), laraveltest.RefreshDatabase)
+}
+
+// appOptions are newAppWith's options and environment.
+func appOptions(env map[string]string, change func(*laravel.Options), configure ...func(*marquee.Config)) (laravel.Options, map[string]string) {
 	vars := map[string]string{"DATABASE_URL": "sqlite::memory:", "APP_NAME": "Orchard"}
 	maps.Copy(vars, env)
 	options := laravel.Options{
@@ -63,7 +70,7 @@ func newAppWith(t *testing.T, env map[string]string, change func(*laravel.Option
 		change(&options)
 	}
 
-	return laraveltest.New(t, options, laraveltest.Env(vars), laraveltest.RefreshDatabase)
+	return options, vars
 }
 
 func TestLiveByDefault(t *testing.T) {

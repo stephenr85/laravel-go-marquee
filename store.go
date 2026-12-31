@@ -43,14 +43,19 @@ type Options struct {
 // migrations are the table's: v0.1.0's create, as it shipped but skipped where
 // the table exists, then the convergence onto laravel-marquee's migration stub
 // (mode defaults to live, retry is unsigned, updated_at may be null), so a
-// table made by v0.1.0 keeps its row. They run on the connection `migrate`
-// targets, as every package migration does; with Config.Connection set, run
-// `migrate --database <name>` for that connection.
-func migrations(table string) []db.Migration {
+// table made by v0.1.0 keeps its row. With a connection named
+// (Config.Connection), both run on it whatever connection `migrate` targets,
+// as laravel-marquee's migration does; `migrate` records them where it
+// records every migration.
+func migrations(connection, table string) []db.Migration {
 	return []db.Migration{
 		{
 			Name: "2026_12_25_000000_create_marquee_state_table",
 			Run: func(ctx context.Context) error {
+				ctx, err := on(ctx, connection)
+				if err != nil {
+					return err
+				}
 				if exists, err := schema.HasTable(ctx, table); err != nil || exists {
 					return err
 				}
@@ -68,10 +73,32 @@ func migrations(table string) []db.Migration {
 		{
 			Name: "2026_12_31_000000_converge_marquee_state_table",
 			Run: func(ctx context.Context) error {
+				ctx, err := on(ctx, connection)
+				if err != nil {
+					return err
+				}
+
 				return convergeTable(ctx, table)
 			},
 		},
 	}
+}
+
+// on binds a migration's ctx to connection. The `migrate` command's ctx
+// carries the application; a ctx that does not (laraveltest's RefreshDatabase
+// migrates with one that holds only the default connection), or a connection
+// that is not configured, is an error, not db.Connection's panic.
+func on(ctx context.Context, connection string) (bound context.Context, err error) {
+	if connection == "" {
+		return ctx, nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("marquee: migrating on connection %q (MARQUEE_DB_CONNECTION): %v", connection, r)
+		}
+	}()
+
+	return db.Connection(ctx, connection), nil
 }
 
 // convergeTable brings a v0.1.0 table to laravel-marquee's columns, keeping

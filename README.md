@@ -59,8 +59,9 @@ optional Retry-After and an optional redirect. Its columns match laravel-marquee
 `live`, `retry` is unsigned, `updated_at` may be null). A table made by v0.1.0 is kept, row and all, and a second
 migration converges its columns onto that shape.
 
-With `MARQUEE_DB_CONNECTION` set, the table lives on that connection: run `migrate --database <name>` for it, since
-`migrate` runs every package's migrations on the connection it targets.
+With `MARQUEE_DB_CONNECTION` set, `migrate` makes the table on that connection, and records the migration where it
+records the app's. laraveltest's `RefreshDatabase` migrates without the app, so a test run with the variable set
+fails its migration with an error naming it; leave it unset in tests.
 
 ## Environment
 
@@ -162,7 +163,6 @@ Different by design:
 
 - Staff is a function, `Config.Staff` (an auth ability), where laravel-marquee checks the `bypass-marquee` gate.
 - The pages are Go templates, not Blade, published with `vendor:publish marquee <mode>`.
-- The package's migrations follow `migrate --database`; laravel-marquee's migration picks its connection itself.
 
 Here and not there: `MARQUEE_LIVE_ENVIRONMENTS`, `MARQUEE_ALLOW_IPS`, clearing a stored value with an empty flag, and
 the stored mode shown by `marquee:mode`.

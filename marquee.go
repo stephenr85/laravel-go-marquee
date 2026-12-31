@@ -172,8 +172,7 @@ type Config struct {
 	PreviewLinkTTL time.Duration
 	// Connection names the database connection holding the table, read from
 	// MARQUEE_DB_CONNECTION. Empty, the application's default. The package's
-	// migrations run where `migrate` runs them: `migrate --database <name>`
-	// makes the table on this connection.
+	// migrations make the table on it when `migrate` runs.
 	Connection string
 	// Table is the table holding the mode. It defaults to marquee_state.
 	Table string
@@ -249,7 +248,7 @@ func (m *Marquee) Register(app *laravel.Registrar) error {
 	}
 	app.Views("marquee", files)
 	app.Services(m)
-	app.Migrations(migrations(cfg.Table)...)
+	app.Migrations(migrations(cfg.Connection, cfg.Table)...)
 	app.Web(routes)
 	app.Commands(commands()...)
 

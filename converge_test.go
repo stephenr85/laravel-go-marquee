@@ -52,7 +52,7 @@ func TestAV010TableConvergesAndKeepsWorking(t *testing.T) {
 	}
 
 	// The create migration leaves a table that exists; the convergence alters it.
-	for _, m := range migrations("marquee_state") {
+	for _, m := range migrations("", "marquee_state") {
 		if err := m.Run(ctx); err != nil {
 			t.Fatalf("%s: %v", m.Name, err)
 		}
@@ -78,4 +78,14 @@ func TestAV010TableConvergesAndKeepsWorking(t *testing.T) {
 		t.Fatalf("second convergence: %v", err)
 	}
 	client.AssertDatabaseHas("marquee_state", db.Values{"id": 1, "mode": "live"})
+}
+
+// A ctx with no application (laraveltest's RefreshDatabase migrates with one)
+// cannot reach a named connection: each migration says so instead of panicking.
+func TestAMigrationWithNoAppForItsConnectionFailsClearly(t *testing.T) {
+	for _, m := range migrations("marquee", "marquee_state") {
+		if err := m.Run(t.Context()); err == nil {
+			t.Fatalf("%s ran with no application in ctx", m.Name)
+		}
+	}
 }

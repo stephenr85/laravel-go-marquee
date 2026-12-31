@@ -94,26 +94,34 @@ func TestCacheStoreOfItsOwn(t *testing.T) {
 }
 
 func TestDatabaseConnectionOfItsOwn(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "marquee.sqlite")
-	client := newAppWith(t, map[string]string{"MARQUEE_MODE": "soon", "MARQUEE_DB_CONNECTION": "marquee"}, func(o *laravel.Options) {
+	dir := t.TempDir()
+	options, vars := appOptions(map[string]string{
+		"DATABASE_URL":          "sqlite://" + filepath.Join(dir, "app.sqlite"),
+		"MARQUEE_MODE":          "soon",
+		"MARQUEE_DB_CONNECTION": "marquee",
+	}, func(o *laravel.Options) {
 		o.Configure = func(cfg *config.Config, _ *config.Env) {
-			cfg.Database.Connections = map[string]config.Connection{"marquee": {URL: "sqlite://" + path}}
+			cfg.Database.Connections = map[string]config.Connection{"marquee": {URL: "sqlite://" + filepath.Join(dir, "marquee.sqlite")}}
 		}
 	})
-	// The table is made on the connection as `migrate --database marquee`
-	// would: a test database is migrated on the default connection only.
-	client.Command("migrate --database marquee --force").AssertSuccessful()
+	// No RefreshDatabase: the app's own `migrate`, as a deploy runs it.
+	client := laraveltest.New(t, options, laraveltest.Env(vars))
+	client.Command("migrate --force").AssertSuccessful()
 	ctx := client.Context()
-	client.Get("/").AssertViewIs("marquee::soon")
-	client.Command("marquee:mode maintenance --retry=30").AssertSuccessful()
-	client.Get("/").AssertServiceUnavailable().AssertHeader("Retry-After", "30")
 
 	own := db.Connection(ctx, "marquee")
 	if ok, err := schema.HasTable(own, "marquee_state"); err != nil || !ok {
 		t.Fatalf("no marquee_state on the marquee connection: %v, %v", ok, err)
 	}
-	// The default connection's table (the test migrated it) is not the one read.
-	client.AssertDatabaseCount("marquee_state", 0)
+	if ok, err := schema.HasTable(ctx, "marquee_state"); err != nil || ok {
+		t.Fatalf("marquee_state on the default connection: %v, %v", ok, err)
+	}
+	// migrate records the package's migrations with the app's, on the default.
+	client.AssertDatabaseHas("migrations", db.Values{"migration": "2026_12_31_000000_converge_marquee_state_table"})
+
+	client.Get("/").AssertViewIs("marquee::soon")
+	client.Command("marquee:mode maintenance --retry=30").AssertSuccessful()
+	client.Get("/").AssertServiceUnavailable().AssertHeader("Retry-After", "30")
 	row, err := db.Table("marquee_state").WhereEq("id", 1).First[struct {
 		Mode  string `db:"mode"`
 		Retry int    `db:"retry"`
@@ -121,6 +129,9 @@ func TestDatabaseConnectionOfItsOwn(t *testing.T) {
 	if err != nil || row.Mode != "maintenance" || row.Retry != 30 {
 		t.Fatalf("row on the marquee connection = %+v, %v", row, err)
 	}
+
+	// A second migrate finds nothing to do.
+	client.Command("migrate --force").AssertSuccessful()
 }
 
 func TestRegistryDrivesTheViewAndTheStatus(t *testing.T) {
