@@ -81,23 +81,28 @@ func (m *Marquee) gatePage(r *web.Request, state State) *web.Response {
 	return res
 }
 
-// Page is the data a gate view renders: the page's language, the
-// application's name and the mode's copy.
+// Page is the data a gate view renders: the page's language, whether the
+// mode asks robots not to index it, the application's name and the mode's
+// copy.
 type Page struct {
 	Mode        Mode
 	Lang        string
+	NoIndex     bool
 	AppName     string
 	Title       string
 	Heading     string
 	Description string
 }
 
-// Page returns the data the gate view for mode renders, its copy from
-// Config.Copy.
+// Page returns the data the gate view for mode renders: its copy from
+// Config.Copy and NoIndex from the registry.
 func (m *Marquee) Page(mode Mode) Page {
 	c := m.cfg.Copy[mode]
 
-	return Page{Mode: mode, Lang: m.cfg.Lang, AppName: m.appName, Title: c.Title, Heading: c.Heading, Description: c.Description}
+	return Page{
+		Mode: mode, Lang: m.cfg.Lang, NoIndex: m.cfg.Modes[mode].NoIndex, AppName: m.appName,
+		Title: c.Title, Heading: c.Heading, Description: c.Description,
+	}
 }
 
 // PreviewRoute names the route a preview link opens.

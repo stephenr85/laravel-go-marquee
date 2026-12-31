@@ -53,7 +53,13 @@ const (
 // Modes lists every mode in order.
 var Modes = []Mode{Live, Soon, Maintenance, Preview, Down}
 
-// ParseMode returns the mode named s, or an error naming the valid modes.
+// Valid reports whether m is exactly one of [Modes]. A stored mode and a
+// registry key must be valid as they are: ParseMode's trimming and
+// lowercasing is for what a person types.
+func (m Mode) Valid() bool { return slices.Contains(Modes, m) }
+
+// ParseMode returns the mode named s, trimmed and lowercased, or an error
+// naming the valid modes.
 func ParseMode(s string) (Mode, error) {
 	m := Mode(strings.ToLower(strings.TrimSpace(s)))
 	if slices.Contains(Modes, m) {
@@ -98,9 +104,11 @@ type ModeConfig struct {
 	// Status is the HTTP status of the gate page.
 	Status int
 	// Retry is the Retry-After seconds sent with a 503 gate page, unless the
-	// stored row holds its own. It is not sent with any other status.
+	// stored row holds its own. It is not sent with any other status, and
+	// must not be negative.
 	Retry int
-	// NoIndex sends X-Robots-Tag: noindex with the gate page.
+	// NoIndex sends X-Robots-Tag: noindex with the gate page, and puts the
+	// robots noindex meta tag in the package's own pages.
 	NoIndex bool
 }
 
@@ -143,8 +151,9 @@ type Config struct {
 	// MARQUEE_MODE. It defaults to live.
 	Mode Mode
 	// Secret is the bypass secret, read from MARQUEE_SECRET. It is seeded
-	// with the first row and used on every read while the row holds none. A
-	// preview link needs one.
+	// with the first row and used on every read while the row's secret is
+	// NULL, as laravel-marquee's `??` does; a stored empty secret turns the
+	// bypass off. A preview link needs one.
 	Secret string
 	// Modes is the registry: each mode's view, status, Retry-After and
 	// noindex. It starts as [DefaultModes]; change an entry to point a mode at
@@ -184,8 +193,8 @@ type Config struct {
 	// CacheKey is the cache key the mode is read through. It defaults to
 	// marquee.state.
 	CacheKey string
-	// CacheTTL is how long a read is cached; a flip forgets it at once. It
-	// defaults to 30 days.
+	// CacheTTL is how long a read is cached; a flip forgets it at once in
+	// CacheStore. It defaults to 30 days (laravel-marquee caches forever).
 	CacheTTL time.Duration
 	// Cookie is the name of the bypass cookie. It defaults to marquee_bypass.
 	Cookie string
@@ -222,9 +231,11 @@ func (m *Marquee) Register(app *laravel.Registrar) error {
 	for _, f := range m.configure {
 		f(&cfg)
 	}
-	if _, err := ParseMode(string(cfg.Mode)); err != nil {
+	mode, err := ParseMode(string(cfg.Mode))
+	if err != nil {
 		return fmt.Errorf("marquee: MARQUEE_MODE: %w", err)
 	}
+	cfg.Mode = mode
 	if cfg.Table == "" || cfg.CacheKey == "" || cfg.Cookie == "" {
 		return fmt.Errorf("marquee: Table, CacheKey and Cookie must not be empty")
 	}
@@ -257,7 +268,7 @@ func (m *Marquee) Register(app *laravel.Registrar) error {
 
 func configFromEnv(env *config.Env) (Config, error) {
 	cfg := Config{
-		Mode:             Mode(strings.ToLower(env.String("MARQUEE_MODE", string(Live)))),
+		Mode:             Mode(env.String("MARQUEE_MODE", string(Live))),
 		Secret:           env.String("MARQUEE_SECRET"),
 		Modes:            DefaultModes(),
 		Copy:             DefaultCopy(),
@@ -284,6 +295,11 @@ func configFromEnv(env *config.Env) (Config, error) {
 }
 
 func checkModes(modes map[Mode]ModeConfig) error {
+	for mode := range modes {
+		if !mode.Valid() {
+			return fmt.Errorf("marquee: Modes has a key %q that is not exactly one of: %s", mode, modeList())
+		}
+	}
 	for _, mode := range Modes {
 		mc, ok := modes[mode]
 		if !ok {
@@ -292,10 +308,8 @@ func checkModes(modes map[Mode]ModeConfig) error {
 		if mc.Gated && (mc.View == "" || mc.Status < 100 || mc.Status > 599) {
 			return fmt.Errorf("marquee: Modes[%s] is gated and needs a View and a Status", mode)
 		}
-	}
-	for mode := range modes {
-		if _, err := ParseMode(string(mode)); err != nil {
-			return fmt.Errorf("marquee: Modes: %w", err)
+		if mc.Retry < 0 {
+			return fmt.Errorf("marquee: Modes[%s].Retry must not be negative, got %d", mode, mc.Retry)
 		}
 	}
 

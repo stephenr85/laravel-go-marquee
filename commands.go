@@ -27,6 +27,7 @@ type modeCommand struct {
 	about    string
 	secret   *string
 	retry    *int
+	clear    bool
 	redirect *string
 }
 
@@ -55,14 +56,18 @@ func (c *modeCommand) Arguments() []laravel.Argument {
 }
 
 func (c *modeCommand) Flags(flags *flag.FlagSet) {
-	c.secret, c.retry, c.redirect = nil, nil, nil
+	c.secret, c.retry, c.clear, c.redirect = nil, nil, false, nil
 	flags.Func("secret", "Bypass secret for preview links (empty clears it)", func(v string) error {
 		c.secret = &v
 		return nil
 	})
-	flags.Func("retry", "Retry-After seconds a 503 gate page sends (maintenance and down by default)", func(v string) error {
+	flags.Func("retry", "Retry-After seconds a 503 gate page sends (empty clears it to the mode's)", func(v string) error {
+		if v == "" {
+			c.retry, c.clear = nil, true
+			return nil
+		}
 		n, err := strconv.Atoi(v)
-		c.retry = &n
+		c.retry, c.clear = &n, false
 		return err
 	})
 	flags.Func("redirect", "Send gated traffic to this path instead of the gate page (empty clears it)", func(v string) error {
@@ -85,7 +90,7 @@ func (c *modeCommand) Run(ctx context.Context, out *console.Console) error {
 		out.Error(strings.ToUpper(err.Error()[:1]) + err.Error()[1:] + ".")
 		return console.Exit(1)
 	}
-	if err := m.Set(ctx, mode, Options{Secret: c.secret, Retry: c.retry, Redirect: c.redirect}); err != nil {
+	if err := m.Set(ctx, mode, Options{Secret: c.secret, Retry: c.retry, ClearRetry: c.clear, Redirect: c.redirect}); err != nil {
 		return err
 	}
 	out.Successf("Marquee mode → %s", mode)

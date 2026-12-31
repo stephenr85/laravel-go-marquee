@@ -321,3 +321,216 @@ func TestACustomViewIgnoresTheCopy(t *testing.T) {
 		t.Fatalf("custom view body = %q", body)
 	}
 }
+
+// setRow writes values to the stored row behind the switch's back and empties
+// the cache, so the next read is a cold one.
+func setRow(t *testing.T, client *laraveltest.Client, values db.Values) {
+	t.Helper()
+	ctx := client.Context()
+	if _, err := db.Table("marquee_state").WhereEq("id", 1).Update(ctx, values); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestANoncanonicalStoredModeFailsOnColdAndCachedReads(t *testing.T) {
+	for _, stored := range []string{"DOWN", " soon ", "Live"} {
+		t.Run(stored, func(t *testing.T) {
+			client := newApp(t, map[string]string{"MARQUEE_MODE": "soon"})
+			ctx := client.Context()
+			client.Get("/").AssertViewIs("marquee::soon")
+
+			setRow(t, client, db.Values{"mode": stored})
+			client.Get("/").AssertStatus(500).AssertDontSee("home")
+			client.Get("/").AssertStatus(500).AssertDontSee("home")
+
+			// A cache entry holding the same value fails the same way.
+			if err := cache.Put(ctx, "marquee.state", map[string]any{"v": 2, "mode": stored}, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			client.Get("/").AssertStatus(500).AssertDontSee("home")
+
+			client.Command("marquee:mode maintenance").AssertSuccessful()
+			client.Get("/").AssertServiceUnavailable().AssertViewIs("marquee::maintenance")
+		})
+	}
+}
+
+func TestModesAreStoredCanonical(t *testing.T) {
+	client := newApp(t, map[string]string{"MARQUEE_MODE": " Soon "})
+	ctx := client.Context()
+	client.Get("/").AssertViewIs("marquee::soon")
+	client.AssertDatabaseHas("marquee_state", db.Values{"id": 1, "mode": "soon"})
+
+	if err := marquee.From(ctx).Set(ctx, "DOWN", marquee.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	client.AssertDatabaseHas("marquee_state", db.Values{"id": 1, "mode": "down"})
+	client.Get("/").AssertServiceUnavailable().AssertViewIs("marquee::down")
+
+	client.Command("marquee:mode PREVIEW").AssertSuccessful()
+	client.AssertDatabaseHas("marquee_state", db.Values{"id": 1, "mode": "preview"})
+}
+
+func TestANegativeStoredRetryIsNeverSent(t *testing.T) {
+	client := newApp(t, map[string]string{"MARQUEE_MODE": "down"})
+	client.Get("/").AssertServiceUnavailable()
+	setRow(t, client, db.Values{"retry": -5})
+	client.Get("/").AssertServiceUnavailable().AssertHeader("Retry-After", "3600")
+	setRow(t, client, db.Values{"retry": 0})
+	client.Get("/").AssertServiceUnavailable().AssertHeader("Retry-After", "0")
+}
+
+func TestAnEmptyRetryFlagClearsTheStoredRetry(t *testing.T) {
+	client := newApp(t, nil)
+
+	client.Command("marquee:mode down --retry=60").AssertSuccessful()
+	client.Get("/").AssertServiceUnavailable().AssertHeader("Retry-After", "60")
+	client.Command("marquee:mode down --retry=").AssertSuccessful()
+	client.AssertDatabaseHas("marquee_state", db.Values{"id": 1, "retry": nil})
+	client.Get("/").AssertServiceUnavailable().AssertHeader("Retry-After", "3600")
+
+	// Zero stays an explicit retry; the alias clears the same way.
+	client.Command("marquee:maintenance --retry=0").AssertSuccessful()
+	client.Get("/").AssertServiceUnavailable().AssertHeader("Retry-After", "0")
+	client.Command("marquee:maintenance").AssertSuccessful()
+	client.Get("/").AssertHeader("Retry-After", "0")
+	client.Command("marquee:maintenance --retry=").AssertSuccessful()
+	client.AssertDatabaseHas("marquee_state", db.Values{"id": 1, "retry": nil})
+	client.Get("/").AssertServiceUnavailable().AssertHeader("Retry-After", "3600")
+
+	ctx := client.Context()
+	n := 5
+	if err := marquee.From(ctx).Set(ctx, marquee.Down, marquee.Options{Retry: &n, ClearRetry: true}); err == nil {
+		t.Fatal("Set took Retry and ClearRetry together")
+	}
+}
+
+func TestAStoredEmptySecretTurnsTheBypassOff(t *testing.T) {
+	client := newApp(t, map[string]string{"MARQUEE_MODE": "preview", "MARQUEE_SECRET": "env"})
+	ctx := client.Context()
+	envCookie := marquee.BypassToken("env")
+	client.WithCookie("marquee_bypass", envCookie).Get("/").AssertOK().AssertSee("home")
+
+	setRow(t, client, db.Values{"secret": ""})
+	for range 2 { // a cold read, then a cached one
+		client.WithCookie("marquee_bypass", envCookie).Get("/").AssertViewIs("marquee::preview")
+	}
+	link, _ := marquee.From(ctx).PreviewLink(ctx)
+	client.WithCookie("marquee_bypass", "").Get(link).AssertNotFound()
+	client.Command("marquee:mode").AssertSuccessful().AssertOutputContains("Bypass secret set:  no")
+
+	// NULL falls back again.
+	setRow(t, client, db.Values{"secret": nil})
+	for range 2 {
+		client.WithCookie("marquee_bypass", envCookie).Get("/").AssertOK().AssertSee("home")
+	}
+}
+
+func TestACacheEntryFromV010IsReadAgain(t *testing.T) {
+	client := newApp(t, map[string]string{"MARQUEE_MODE": "preview", "MARQUEE_SECRET": "env"})
+	ctx := client.Context()
+	client.Get("/").AssertViewIs("marquee::preview")
+	// v0.1.0 cached a State: a NULL secret read as "", and no version.
+	if err := cache.Put(ctx, "marquee.state", map[string]any{"mode": "preview", "secret": ""}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	client.WithCookie("marquee_bypass", marquee.BypassToken("env")).Get("/").AssertOK().AssertSee("home")
+}
+
+func TestThePackagedPagesRobotsMetaFollowsNoIndex(t *testing.T) {
+	newApp(t, map[string]string{"MARQUEE_MODE": "soon"}).Get("/").
+		AssertSee(`<meta name="robots" content="noindex">`).
+		AssertHeader("X-Robots-Tag", "noindex")
+
+	client := newApp(t, map[string]string{"MARQUEE_MODE": "soon"}, func(c *marquee.Config) {
+		mc := c.Modes[marquee.Soon]
+		mc.NoIndex = false
+		c.Modes[marquee.Soon] = mc
+	})
+	client.Get("/").AssertOK().AssertViewIs("marquee::soon").
+		AssertDontSee(`name="robots"`).
+		AssertHeaderMissing("X-Robots-Tag")
+}
+
+func TestStartupRefusesANoncanonicalKeyOrANegativeRetry(t *testing.T) {
+	cases := map[string]func(*marquee.Config){
+		"an upper-case key": func(c *marquee.Config) { c.Modes["DOWN"] = c.Modes[marquee.Down] },
+		"a negative retry": func(c *marquee.Config) {
+			mc := c.Modes[marquee.Maintenance]
+			mc.Retry = -1
+			c.Modes[marquee.Maintenance] = mc
+		},
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := laravel.New(laravel.Options{
+				Config:   laraveltest.Config(),
+				Env:      config.NewEnv(map[string]string{}),
+				Packages: []laravel.Package{marquee.New(change)},
+			})
+			if err == nil {
+				t.Fatal("startup accepted the registry")
+			}
+		})
+	}
+}
+
+// englishCopy is laravel-marquee's lang/en/gates.php, written out here rather
+// than read from DefaultCopy, as the page should render it.
+var englishCopy = map[marquee.Mode][3]string{
+	marquee.Soon:        {"Coming soon", "Something new is on its way.", "We&#39;re putting the finishing touches on it. Check back soon."},
+	marquee.Maintenance: {"Down for maintenance", "We&#39;re doing a little maintenance.", "The site will be back shortly. Thanks for your patience."},
+	marquee.Preview:     {"Invite only", "This preview is invite-only.", "Ask the team for an access link to take a look."},
+	marquee.Down:        {"Be right back", "We&#39;ll be right back.", "The site is temporarily offline. Please try again in a few minutes."},
+}
+
+func TestEveryGatedModeShowsTheEnglishCopy(t *testing.T) {
+	for _, mode := range gatedModes {
+		want := englishCopy[mode]
+		newApp(t, map[string]string{"MARQUEE_MODE": string(mode)}).Get("/").
+			AssertSee(`<html lang="en">`).
+			AssertSee("<title>" + want[0] + " · Orchard</title>").
+			AssertSee("<h1>" + want[1] + "</h1>").
+			AssertSee("<p>" + want[2] + "</p>")
+	}
+}
+
+var frenchCopy = map[marquee.Mode]marquee.Copy{
+	marquee.Soon:        {Title: "Bientôt", Heading: "Quelque chose arrive.", Description: "Revenez bientôt."},
+	marquee.Maintenance: {Title: "En maintenance", Heading: "Petite maintenance en cours.", Description: "Le site revient vite."},
+	marquee.Preview:     {Title: "Sur invitation", Heading: "Aperçu privé.", Description: "Demandez un lien à l’équipe."},
+	marquee.Down:        {Title: "De retour bientôt", Heading: "Nous revenons tout de suite.", Description: "Le site est hors ligne."},
+}
+
+func inFrench(c *marquee.Config) {
+	c.Lang = "fr"
+	c.Copy = frenchCopy
+	c.AllowIPs = []string{"203.0.113.7"}
+}
+
+func TestEveryGatedModeShowsTheConfiguredCopy(t *testing.T) {
+	client := newApp(t, nil, inFrench)
+	for _, mode := range gatedModes {
+		want := frenchCopy[mode]
+		client.Command("marquee:mode " + string(mode)).AssertSuccessful()
+		client.Get("/").
+			AssertSee(`<html lang="fr">`).
+			AssertSee("<title>" + want.Title + " · Orchard</title>").
+			AssertSee("<h1>" + want.Heading + "</h1>").
+			AssertSee("<p>" + want.Description + "</p>").
+			AssertDontSee(englishCopy[mode][1])
+	}
+}
+
+func TestConfiguredCopyLeavesThePassThroughAlone(t *testing.T) {
+	client := newApp(t, map[string]string{"MARQUEE_SECRET": "shh"}, inFrench)
+	client.Get("/").AssertOK().AssertSee("home") // live
+	for _, mode := range gatedModes {
+		client.Command("marquee:mode " + string(mode)).AssertSuccessful()
+		client.WithIP("203.0.113.7").Get("/").AssertOK().AssertSee("home")
+		client.WithCookie("marquee_bypass", marquee.BypassToken("shh")).Get("/").AssertOK().AssertSee("home")
+	}
+}
