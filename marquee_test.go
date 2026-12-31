@@ -33,10 +33,16 @@ func gateEverywhere(c *marquee.Config) { c.LiveEnvironments = nil }
 
 func newApp(t *testing.T, env map[string]string, configure ...func(*marquee.Config)) *laraveltest.Client {
 	t.Helper()
+
+	return newAppWith(t, env, nil, configure...)
+}
+
+// newAppWith is newApp with a change to the application's options.
+func newAppWith(t *testing.T, env map[string]string, change func(*laravel.Options), configure ...func(*marquee.Config)) *laraveltest.Client {
+	t.Helper()
 	vars := map[string]string{"DATABASE_URL": "sqlite::memory:", "APP_NAME": "Orchard"}
 	maps.Copy(vars, env)
-
-	return laraveltest.New(t, laravel.Options{
+	options := laravel.Options{
 		Drivers:  []db.Driver{sqlite.Driver},
 		Packages: []laravel.Package{marquee.New(append([]func(*marquee.Config){gateEverywhere}, configure...)...)},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
@@ -48,8 +54,16 @@ func newApp(t *testing.T, env map[string]string, configure ...func(*marquee.Conf
 			route.Get("/up", func(r *web.Request) *web.Response { return web.Text("up") })
 			route.Get("/webhooks/stripe", func(r *web.Request) *web.Response { return web.Text("hook") })
 			route.Get("/coming", func(r *web.Request) *web.Response { return web.Text("coming") })
+			for _, path := range []string{"/health", "/healthz", "/stripe/webhook", "/horizon", "/horizon/jobs", "/custom-open"} {
+				route.Get(path, func(r *web.Request) *web.Response { return web.Text("open " + path) })
+			}
 		}},
-	}, laraveltest.Env(vars), laraveltest.RefreshDatabase)
+	}
+	if change != nil {
+		change(&options)
+	}
+
+	return laraveltest.New(t, options, laraveltest.Env(vars), laraveltest.RefreshDatabase)
 }
 
 func TestLiveByDefault(t *testing.T) {
@@ -207,11 +221,15 @@ func TestPreviewRedirectsToStoredRedirect(t *testing.T) {
 func TestRedirectInsteadOfGatePage(t *testing.T) {
 	client := newApp(t, nil)
 	client.Command("marquee:mode down --redirect=/coming --retry=60").AssertSuccessful()
+	// As laravel-marquee's: a redirect is sent as it is, with no Retry-After
+	// and no noindex; the page it lands on carries them.
 	client.WithoutRedirects().Get("/").
 		AssertRedirect("/coming").
+		AssertHeaderMissing("Retry-After").
+		AssertHeaderMissing("X-Robots-Tag")
+	client.Get("/coming").AssertServiceUnavailable().AssertViewIs("marquee::down").
 		AssertHeader("Retry-After", "60").
 		AssertHeader("X-Robots-Tag", "noindex")
-	client.Get("/coming").AssertServiceUnavailable().AssertViewIs("marquee::down")
 }
 
 func TestCommandsFlipTheMode(t *testing.T) {

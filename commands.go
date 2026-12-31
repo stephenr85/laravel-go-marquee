@@ -60,7 +60,7 @@ func (c *modeCommand) Flags(flags *flag.FlagSet) {
 		c.secret = &v
 		return nil
 	})
-	flags.Func("retry", "Retry-After seconds for maintenance and down", func(v string) error {
+	flags.Func("retry", "Retry-After seconds a 503 gate page sends (maintenance and down by default)", func(v string) error {
 		n, err := strconv.Atoi(v)
 		c.retry = &n
 		return err
@@ -92,7 +92,7 @@ func (c *modeCommand) Run(ctx context.Context, out *console.Console) error {
 	if m.ForcedLive() {
 		out.Warnf("APP_ENV %s is always live (MARQUEE_LIVE_ENVIRONMENTS); the stored mode takes effect elsewhere.", m.appEnv)
 	}
-	if state, err := m.State(ctx); err == nil && mode.Gated() && state.Secret != "" {
+	if state, err := m.State(ctx); err == nil && m.Gated(mode) && state.Secret != "" {
 		out.Line("  Preview link: " + m.previewLink(ctx))
 	}
 
@@ -117,7 +117,7 @@ func (c *modeCommand) status(ctx context.Context, m *Marquee, out *console.Conso
 	if mode != state.Mode {
 		out.Line("  Stored mode:        " + string(state.Mode) + " (APP_ENV " + string(m.appEnv) + " is always live)")
 	}
-	out.Line("  Gated to public:    " + yes[mode.Gated()])
+	out.Line("  Gated to public:    " + yes[m.Gated(mode)])
 	out.Line("  Staff bypass:       " + staff)
 	out.Line("  IP allowlist:       " + ips)
 	out.Line("  Bypass secret set:  " + yes[state.Secret != ""])

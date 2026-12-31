@@ -36,7 +36,7 @@ func (Gate) Handle(r *web.Request, next web.Next) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if !state.Mode.Gated() || m.Allows(r, state) {
+	if !m.Gated(state.Mode) || m.Allows(r, state) {
 		return next(r)
 	}
 
@@ -62,46 +62,42 @@ func (m *Marquee) Allows(r *web.Request, state State) bool {
 	return len(m.cfg.AllowIPs) > 0 && slices.Contains(m.cfg.AllowIPs, r.IP())
 }
 
+// gatePage answers a visitor kept out: the stored redirect, sent as it is (no
+// Retry-After, no noindex, as laravel-marquee's), or the mode's view with the
+// registry's status, Retry-After on a 503 and noindex when the mode asks.
 func (m *Marquee) gatePage(r *web.Request, state State) *web.Response {
-	var res *web.Response
 	if state.Redirect != "" && !r.Is(strings.TrimPrefix(state.Redirect, "/")) {
-		res = web.Redirect(state.Redirect)
-	} else {
-		res = web.View("marquee::"+string(state.Mode), m.Page(state.Mode)).WithStatus(state.Mode.Status())
+		return web.Redirect(state.Redirect)
 	}
-	if state.Mode.Status() == 503 {
-		retry := m.cfg.Retry
-		if state.Retry != nil {
-			retry = *state.Retry
-		}
-		res = res.WithHeader("Retry-After", strconv.Itoa(retry))
+	mc := m.cfg.Modes[state.Mode]
+	res := web.View(mc.View, m.Page(state.Mode)).WithStatus(mc.Status)
+	if mc.Status == 503 {
+		res = res.WithHeader("Retry-After", strconv.Itoa(m.RetryAfter(state)))
+	}
+	if mc.NoIndex {
+		res = res.WithHeader("X-Robots-Tag", "noindex")
 	}
 
-	return res.WithHeader("X-Robots-Tag", "noindex")
+	return res
 }
 
-// Page is the data a gate view renders: the application's name and the
-// mode's copy.
+// Page is the data a gate view renders: the page's language, the
+// application's name and the mode's copy.
 type Page struct {
 	Mode        Mode
+	Lang        string
 	AppName     string
 	Title       string
 	Heading     string
 	Description string
 }
 
-var copyFor = map[Mode][3]string{
-	Soon:        {"Coming soon", "Something new is on its way.", "We're putting the finishing touches on it. Check back soon."},
-	Maintenance: {"Down for maintenance", "We're doing a little maintenance.", "The site will be back shortly. Thanks for your patience."},
-	Preview:     {"Invite only", "This preview is invite-only.", "Ask the team for an access link to take a look."},
-	Down:        {"Be right back", "We'll be right back.", "The site is temporarily offline. Please try again in a few minutes."},
-}
-
-// Page returns the data the gate view for mode renders.
+// Page returns the data the gate view for mode renders, its copy from
+// Config.Copy.
 func (m *Marquee) Page(mode Mode) Page {
-	c := copyFor[mode]
+	c := m.cfg.Copy[mode]
 
-	return Page{Mode: mode, AppName: m.appName, Title: c[0], Heading: c[1], Description: c[2]}
+	return Page{Mode: mode, Lang: m.cfg.Lang, AppName: m.appName, Title: c.Title, Heading: c.Heading, Description: c.Description}
 }
 
 // PreviewRoute names the route a preview link opens.
