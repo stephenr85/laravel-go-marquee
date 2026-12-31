@@ -86,9 +86,14 @@ preview-link lifetime) is a field of `marquee.Config`, set in the function passe
 ### More than one instance
 
 The mode and the secret are cached for `Config.CacheTTL`, 30 days by default, and a flip forgets them only in the
-switch's own store. Every instance must read through one shared store (redis, database, memcached): with a store of
-each instance's own, such as the in-memory default, an instance that did not run the flip keeps serving the old mode,
-and keeps honouring the old secret, until its entry expires.
+store of the process that ran it. Every process must read through one shared store, `redis` or `database` (the
+framework's shared stores; `MARQUEE_CACHE_STORE` picks one). With a store of each process's own, such as the
+in-memory default, a process that did not run the flip keeps serving the old mode, and keeps honouring the old
+secret, until its entry expires.
+
+That holds on one host too: `laravel marquee:soon` runs in a process of its own, so a flip from the command line
+reaches the running web server at once only through a shared store. With the in-memory store the site keeps serving
+the old mode until it restarts or the entry expires.
 
 ## Upgrading from v0.1.0
 
@@ -97,8 +102,12 @@ and keeps honouring the old secret, until its entry expires.
   `--retry`.
 - Run `migrate`: the convergence migration alters the table and keeps its row. A cache entry written by v0.1.0 is
   read again from the database once.
-- Turning `MARQUEE_DB_CONNECTION` on later makes a new table on that connection and does not carry the old row over:
-  the new table starts from `MARQUEE_MODE` and `MARQUEE_SECRET`. Flip the mode again after the deploy if it differs.
+- To move the table to its own connection, set `MARQUEE_DB_CONNECTION` before the v0.2.0 `migrate` runs. That
+  `migrate` makes a new table on the connection and does not carry the old row over: the new table starts from
+  `MARQUEE_MODE` and `MARQUEE_SECRET`. Flip the mode again after the deploy if it differs.
+- Once both migrations are recorded, a connection turned on afterwards gets no table: `migrate` has nothing left to
+  run. Make the table on that connection yourself, in the shape described under Install, as with laravel-marquee, whose
+  migration also runs once.
 
 ## The mode registry
 
